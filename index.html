@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <title>Cubo del día vivo</title>
-<meta name="claude:search" content="Panel del día en 3D: un cubo de cristal ahumado gira en tiempo real sobre negro, con píxeles que fluyen dentro y alrededor, escarcha, desenfoque y bloom. Cada cara enseña una cosa: hora, sol, luna, fecha, año y cuenta atrás. Se arrastra o se inclina el móvil para girarlo, y se toca o se agita para que los píxeles exploten. Reloj 3D, salvapantallas, widget animado en WebGL.">
+<meta name="claude:search" content="Panel del día en 3D: un cubo de cristal ahumado gira en tiempo real sobre negro, con píxeles que fluyen dentro y alrededor, escarcha, desenfoque y bloom. Por dentro, un reloj de arena de píxeles marca el día que queda, y la luz cambia con la hora. Cada cara enseña una cosa: hora, sol, luna, fecha, año y cuenta atrás. Se arrastra o se inclina el móvil para girarlo, y se toca o se agita para que los píxeles exploten. Reloj 3D, salvapantallas, widget animado en WebGL.">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#000000">
 <script>window.PWA = 1; if ("serviceWorker" in navigator) addEventListener("load", () => navigator.serviceWorker.register("./sw.js").catch(() => {}));</script>
@@ -27,12 +27,13 @@ nav button::after{content:"";position:absolute;left:50%;bottom:5px;width:5px;hei
 nav button[aria-pressed=true]{color:#fff}
 nav button[aria-pressed=true]::after{opacity:1;transform:none}
 nav button:focus-visible,canvas:focus-visible{outline:2px solid #8fd6c4;outline-offset:-2px;border-radius:6px}
-#gyro{position:fixed;top:max(12px,env(safe-area-inset-top,0px));right:12px;height:44px;padding:0 14px;border:0;background:none;color:var(--dim);font:inherit;font-size:14px;cursor:pointer}
+#gyro,#probar{position:fixed;top:max(12px,env(safe-area-inset-top,0px));right:12px;height:44px;padding:0 14px;border:0;background:none;color:var(--dim);font:inherit;font-size:14px;cursor:pointer}
+#probar{right:auto;left:4px}
 #gyro::before{content:"";display:inline-block;width:9px;height:9px;margin-right:8px;border:1.5px solid currentColor}
 #gyro[aria-pressed=true]{color:#fff}#gyro[aria-pressed=true]::before{background:#8fd6c4;border-color:#8fd6c4}
-#gyro:focus-visible{outline:2px solid #8fd6c4;outline-offset:-2px;border-radius:6px}
+#gyro:focus-visible,#probar:focus-visible{outline:2px solid #8fd6c4;outline-offset:-2px;border-radius:6px}
 #nota{position:fixed;left:16px;right:16px;bottom:calc(76px + env(safe-area-inset-bottom,0px));margin:0;text-align:center;color:var(--ink);pointer-events:none}
-.flat #gyro,.flat #nota{display:none}
+.flat #gyro,.flat #probar,.flat #nota{display:none}
 #say{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
 .flat #say{position:static;width:auto;height:auto;clip-path:none;padding:20vh 24px;font-size:28px;text-align:center}
 .flat canvas,.flat nav{display:none}
@@ -42,6 +43,7 @@ nav button:focus-visible,canvas:focus-visible{outline:2px solid #8fd6c4;outline-
 <body>
 <canvas id="gl" tabindex="0" role="img" aria-label="Cubo de cristal con la hora y los datos del día. Flechas para girarlo, espacio para agitar los píxeles."></canvas>
 <button type="button" id="gyro" aria-pressed="false" hidden>Giroscopio</button>
+<button type="button" id="probar" hidden>Probar: ahora</button>
 <p id="nota" role="status"></p>
 <p id="say" role="status"></p>
 <nav id="nav" aria-label="Caras del cubo"></nav>
@@ -128,9 +130,19 @@ const QUAD = HEAD + `in vec2 q;out vec2 uv;void main(){uv=q*.5+.5;gl_Position=ve
 
 // Píxeles: sin estado, su sitio sale de la semilla y del tiempo
 const PIX_V = HEAD + `
-in vec4 s; uniform float T,side,burst,px,spin;uniform vec2 asp,pour;uniform mat3 R;uniform vec3 lamp;out vec4 col;out float soft;
+in vec4 s; uniform float level,F,T,side,burst,px,spin;uniform vec2 asp,pour;uniform vec3 grav,wx;uniform mat3 R;uniform vec3 lamp;out vec4 col;out float soft;
 void main(){
-  float inside=step(s.w,.42),t=T*.16;vec3 p;
+  float inside=step(s.w,.42),t=F*.16;vec3 p;
+  if(s.w<0.){
+    // el reloj de arena: rejilla llena hasta el nivel del día, mirando hacia donde cae el peso
+    vec3 c=s.xyz;float k=-s.w-1.,h=dot(c,grav)-level,wv=.05*sin(c.x*5.+T*1.7)+.05*sin(c.z*6.-T*1.3+c.y*3.);h+=wv;
+    if(h<0.||side>0.){gl_Position=vec4(9);return;}
+    float top=exp(-h*h*70.),tw=.5+.5*sin(T*(1.2+k*2.4)+k*50.);
+    c+=grav*-burst*(.4+k*2.6)+(vec3(sin(k*91.),sin(k*57.),sin(k*33.)))*burst*1.3;
+    p=R*c;float d=5.-p.z;gl_Position=vec4((p.xy/(d*.35)+vec2(0,.13))*asp,0,1);
+    gl_PointSize=max(1.5,(.024+.012*top)*smoothstep(0.,.06,h)*px*5./d);
+    soft=.05;col=vec4(mix(lamp,vec3(1),.12+.4*top)*(.03+.16*tw*tw*tw+.36*top*(.2+.8*tw)),1);return;
+  }
   if(inside>.5){
     // corriente dentro del cubo, a saltos de rejilla
     vec3 k=s.xyz*6.283;
@@ -147,12 +159,16 @@ void main(){
     p.yz=mat2(.94,-.34,.34,.94)*p.yz;p.xy=mat2(.96,.28,-.28,.96)*p.xy;
     p=mix(p,floor(p*9.)/9.,.6);p.xy+=pour*(.35+.25*s.z)*(1.+p.z*.3);
   }
+  // lluvia: parte de los píxeles deja las cintas y cae
+  float fall=0.;
+  if(inside<.5&&fract(s.w*37.)<wx.x*.8){fall=1.;float v=.75+.6*s.y;p=vec3((s.x-.5)*6.5,3.4-fract(s.z*7.+T*v)*6.8,(fract(s.w*91.)-.5)*5.);p.x+=(p.y*.12+pour.x*p.y)*(1.+wx.z);}
   float d=5.-p.z;
   if(side*p.z<0.||(inside>.5&&side>0.)){gl_Position=vec4(9);return;}
   float blur=abs(p.z-.7)*.55*(1.-inside);
   gl_Position=vec4((p.xy/(d*.35)+vec2(0,.13))*asp,0,1);
   float tw=.45+.55*sin(T*(1.+s.z*3.)+s.x*40.),sz=(inside>.5?.0125+.006*s.z:.005+.011*s.z*s.z)*(1.+blur*4.);
   gl_PointSize=max(1.5,sz*px*5./d);
+  tw=mix(tw,.95,fall);sz=mix(sz,sz*.8,fall);
   vec3 c=mix(lamp,mix(vec3(.55,.95,.82),vec3(.55,.62,1.),s.z),.45);
   soft=clamp(blur*.8,.04,1.);
   col=vec4(c*(.12+.95*tw*tw*tw)/(1.+blur*blur*9.),1)*(inside>.5?.8:.75);
@@ -161,7 +177,7 @@ const PIX_F = HEAD + `in vec4 col;in float soft;out vec4 o;void main(){vec2 p=ab
 
 // El cristal
 const CUBE = HEAD + NOISE + `
-in vec2 uv;out vec4 o;uniform sampler2D A,B,X;uniform mat3 R;uniform vec2 asp;uniform float T,stir,pulse;uniform vec3 lamp;
+in vec2 uv;out vec4 o;uniform sampler2D A,B,X;uniform mat3 R;uniform vec2 asp;uniform float T,stir,pulse,F,lum;uniform vec3 lamp,wx,c1,c2,c3;
 const float G=112.;
 int faceOf(vec3 n){return n.z>.5?0:n.x>.5?1:n.z<-.5?2:n.x<-.5?3:n.y>.5?4:5;}
 vec2 onFace(vec3 p,int f){vec2 v=f==0?p.xy:f==1?vec2(-p.z,p.y):f==2?vec2(-p.x,p.y):f==3?vec2(p.z,p.y):f==4?vec2(p.x,-p.z):p.xz;return v*.5+.5;}
@@ -176,6 +192,34 @@ float ink(vec2 u,int f,float w,float amt){
   float dots=(1.-smoothstep(r-w*.6,r+w*.6+.01,d))*step(.06,a);
   return mix(dots,a*.92,smoothstep(.3,.62,w))*(.86+.14*sin(T*2.2+c.y*.35+c.x*.12));
 }
+// caja de cantos redondos: distancia por el rayo, o -1
+const float RAD=.13;
+float rbox(vec3 ro,vec3 rd){
+  vec3 b=vec3(1.-RAD),m=1./rd,n=m*ro,k=abs(m)*(b+RAD),a=-n-k,z=-n+k;
+  float tn=max(max(a.x,a.y),a.z),tf=min(min(z.x,z.y),z.z);if(tn>tf)return -1.;
+  vec3 q=ro+tn*rd,sg=sign(q);ro*=sg;rd*=sg;q=q*sg-b;q=max(q,q.yzx);if(min(min(q.x,q.y),q.z)<0.)return tn;
+  vec3 oc=ro-b,dd=rd*rd,oo=oc*oc,od=oc*rd;float r2=RAD*RAD,t=1e9,B,C,h;
+  B=od.x+od.y+od.z;C=oo.x+oo.y+oo.z-r2;h=B*B-C;if(h>0.)t=-B-sqrt(h);
+  vec3 A=dd.yzx+dd.zxy,Bv=od.yzx+od.zxy,Cv=oo.yzx+oo.zxy-r2;
+  for(int i=0;i<3;i++){h=Bv[i]*Bv[i]-A[i]*Cv[i];if(h>0.){h=(-Bv[i]-sqrt(h))/A[i];if(h>0.&&h<t&&abs(ro[i]+rd[i]*h)<b[i])t=h;}}
+  return t>1e8?-1.:t;
+}
+// gotas: unas quietas que crecen y otras que bajan dejando rastro. xy dobla la luz, z es la gota
+vec3 drops(vec2 u,float down){
+  vec3 o=vec3(0);
+  vec2 c=u*8.5,i=floor(c);vec3 k=vec3(h1(vec3(i,1.)),h1(vec3(i,2.)),h1(vec3(i,3.)));
+  float life=fract(k.z+T*.07),sz=(.12+.28*k.x)*smoothstep(0.,.5,life)*smoothstep(1.,.85,life)*step(k.y,wx.x*.9);
+  vec2 d=fract(c)-.5-(k.xy-.5)*.4;float l=length(d);if(l<sz)o=vec3(d/max(sz,.01),1.-l/sz*.4);
+  if(down>.5){
+    float col=floor(u.x*6.),g=h1(vec3(col,5.,1.)),sp=.1+.16*g,y=fract(u.y+g+T*sp+.03*sin(T*2.+g*30.)),x=fract(u.x*6.)-.5-(g-.5)*.4-.09*sin(u.y*17.+g*20.);
+    if(h1(vec3(col,floor(u.y+g+T*sp),4.))<wx.x*.8){
+      vec2 e=vec2(x/6.,y-.1)/vec2(.034,.05);float h=length(e);
+      if(h<1.)o=vec3(e,1.2-h*.4);
+      else if(y>.1&&y<.62){float w=.1*(1.-(y-.1)/.52);if(abs(x)<w)o=vec3(x/w*.6,0,.45*(1.-(y-.1)/.52));}
+    }
+  }
+  return o;
+}
 vec3 film(float t){return .5+.5*cos(6.283*(t+vec3(0,.36,.68)));}
 void main(){
   vec2 p=(uv*2.-1.)/asp-vec2(0,.13);
@@ -187,15 +231,19 @@ void main(){
   vec3 P=ro+rd*tn;
   float w=length(vec2(length(dFdx(P)),length(dFdy(P))))*.5*G*.72;
   float r0=length(p);
-  if(tn>tf){o=vec4(back+lamp*.05*exp(-max(0.,r0-.55)*5.),1);return;}
-  vec3 n=-sign(rd)*step(lo.yzx,lo.xyz)*step(lo.zxy,lo.xyz);int f=faceOf(n);
-  P=clamp(P,-1.,1.);vec2 u=onFace(P,f),e=abs(u*2.-1.);float ed=max(e.x,e.y);
+  float hit=rbox(ro,rd);
+  if(tn>tf||hit<0.){o=vec4(back+lamp*.05*exp(-max(0.,r0-.55)*5.),1);return;}
+  P=clamp(ro+rd*hit,-1.,1.);
+  vec3 m=normalize(sign(P)*max(abs(P)-(1.-RAD),0.)+1e-5),am=abs(m);
+  vec3 n=am.x>am.y&&am.x>am.z?vec3(sign(m.x),0,0):am.y>am.z?vec3(0,sign(m.y),0):vec3(0,0,sign(m.z));int f=faceOf(n);
+vec2 u=onFace(P,f),e=abs(u*2.-1.);float ed=max(e.x,e.y);
   // canto pulido
-  float rim=smoothstep(.9,1.,ed);vec3 m=normalize(n+(1.-abs(n))*sign(P)*smoothstep(.88,1.,abs(P))*.8);
+  float rim=smoothstep(.0,.2,1.-max(am.x,max(am.y,am.z)));
+  vec3 dr=vec3(0);if(wx.x>.02){dr=drops(u,step(abs((R*n).y),.75));vec3 ux=f==0?vec3(1,0,0):f==1?vec3(0,0,-1):f==2?vec3(-1,0,0):f==3?vec3(0,0,1):vec3(1,0,0),uy=f==4?vec3(0,0,-1):f==5?vec3(0,0,1):vec3(0,1,0);m=normalize(m+(ux*dr.x+uy*dr.y)*.62*step(.01,dr.z));}
   // escarcha: crece desde los cantos, con agujas
   vec3 fp=P*2.3+vec3(0,T*.03,0);
-  float cloud=vn(fp)*.55+vn(fp*2.3)*.3+vn(fp*5.1)*.15,grow=.62+.1*sin(T*.23)+.16*pulse;
-  float frost=smoothstep(.55,1.05,ed*.72+cloud*.62*grow+.05);
+  float cloud=vn(fp)*.55+vn(fp*2.3)*.3+vn(fp*5.1)*.15,grow=.62+.1*sin(T*.23)+.16*pulse+wx.y*.62;
+  float frost=smoothstep(.55,1.05,ed*.72+cloud*.62*grow-.05+wx.y*.22)*(1.-step(.01,dr.z)*.85);
   float needle=pow(1.-abs(vn(P*vec3(13,17,15)+cloud*5.)*2.-1.),7.)*frost;
   // doblar la luz
   vec3 jit=(vec3(vn(P*31.),vn(P*31.+7.),vn(P*31.+13.))-.5)*frost*.16;
@@ -205,11 +253,11 @@ void main(){
   vec2 ca=(su-uv)*.05+m.xy*.002;
   vec3 sharp=vec3(texture(A,su+ca).r,texture(A,su).g,texture(A,su-ca).b),blur=texture(B,su).rgb;
   // humo de color: verde, vino y azul que derivan
-  vec3 S=(P+E)*.5;float q=vn(S*1.1+vec3(T*.09,-T*.06,T*.05)),q2=vn(S*1.4-vec3(T*.07,T*.08,0));vec2 sp=p*1.35;
-  vec3 smoke=vec3(.05,.27,.2)*exp(-dot(sp-vec2(-.55,.5),sp-vec2(-.55,.5))*1.3)*(.5+q)
-    +vec3(.27,.06,.1)*exp(-dot(sp-vec2(.6,.05),sp-vec2(.6,.05))*2.)*(.4+q2*1.2)
-    +vec3(.05,.1,.42)*exp(-dot(sp-vec2(0,-.6),sp-vec2(0,-.6))*1.9)*(.4+q*1.2)+lamp*.07*q2;
-  vec3 c=smoke*.8+mix(sharp*.9,blur*1.15,clamp(frost*2.2,0.,1.));
+  vec3 S=(P+E)*.5;float q=vn(S*1.1+vec3(F*.09,-F*.06,F*.05)),q2=vn(S*1.4-vec3(F*.07,F*.08,0));vec2 sp=p*1.35;
+  vec3 smoke=c1*exp(-dot(sp-vec2(-.55,.5),sp-vec2(-.55,.5))*1.3)*(.5+q)
+    +c2*exp(-dot(sp-vec2(.6,.05),sp-vec2(.6,.05))*2.)*(.4+q2*1.2)
+    +c3*exp(-dot(sp-vec2(0,-.6),sp-vec2(0,-.6))*1.9)*(.4+q*1.2)+lamp*.07*q2;
+  vec3 c=smoke*.8*lum+mix(sharp*.9,blur*1.15,clamp(frost*2.2,0.,1.));
   // la cara de atrás se lee del revés a través del cristal
   int bf=faceOf(en);c+=lamp*ink(onFace(clamp(E,-1.,1.),bf),bf,.9,stir)*.13*(1.-frost);
   float be=max(max(min(abs(E.x),abs(E.y)),min(abs(E.y),abs(E.z))),min(abs(E.x),abs(E.z)));
@@ -217,12 +265,13 @@ void main(){
   // reflejos: ventana alta que se desliza, y luz rasante
   vec3 rf=R*reflect(rd,m);float win=smoothstep(.16,.0,abs(rf.x+.42-rf.y*.25))*smoothstep(-.3,.5,rf.y);
   float fr=pow(1.-max(0.,dot(-rd,m)),4.);
-  c+=vec3(.75,.9,1.)*(win*.16+fr*.22);
+  c+=vec3(.75,.9,1.)*(win*.16+fr*.22)*lum;
+  c+=vec3(.7,.85,1.)*(smoothstep(.35,.95,dot(dr.xy,vec2(-.5,.8)))*1.1+smoothstep(.55,1.,length(dr.xy))*.16+dr.z*.07)*step(.01,dr.z);
   // cantos irisados, con dos vetas oscuras
   float vein=1.-.8*exp(-pow((rim-.35)/.13,2.))-.6*exp(-pow((rim-.8)/.09,2.));
-  c=mix(c,c*.5+film(dot(P,vec3(.35,.5,.27))+rim*.5+T*.045)*vec3(.4,.44,.5)*vein+vec3(.06,.08,.1),rim);
-  c+=vec3(.85,.95,1.)*(needle*.16+frost*.045);
-  float glint=step(.985,h1(floor(P*46.)+floor(T*1.5)*.13))*frost;c+=glint*.7;
+  c=mix(c,c*.5+film(dot(P,vec3(.35,.5,.27))+rim*.5+T*.045)*vec3(.4,.44,.5)*vein*(.35+.65*lum)+vec3(.05,.07,.09),rim*.9);
+  c+=vec3(.85,.95,1.)*(needle*(.16+.3*wx.y)+frost*(.045+.12*wx.y));
+  float glint=step(.985-.02*wx.y,h1(floor(P*46.)+floor(T*1.5)*.13))*frost;c+=glint*.7;
   c*=mix(1.,.55,smoothstep(.95,.3,ed)*.75);
   // onda al tocar
   float wave=exp(-pow((length(u-.5)-(1.-pulse)*.9)*14.,2.))*pulse;c+=(lamp+.25)*wave*.6*step(.5,fract(u.x*28.))*step(.5,fract(u.y*28.));
@@ -238,9 +287,17 @@ const BLUR = HEAD + `in vec2 uv;out vec4 o;uniform sampler2D A;uniform vec2 d;un
 vec3 g(vec2 p){vec3 c=texture(A,p).rgb;return c*smoothstep(cut,cut+.45,max(c.r,max(c.g,c.b))+(cut>0.?0.:1.));}
 void main(){vec3 c=g(uv)*.2270;c+=(g(uv+d*1.385)+g(uv-d*1.385))*.3162;c+=(g(uv+d*3.231)+g(uv-d*3.231))*.0703;o=vec4(c,1);}`;
 const LAST = HEAD + `in vec2 uv;out vec4 o;uniform sampler2D A,B1,B2;uniform float T,kick;uniform vec2 res;
+// FXAA corto: solo toca los bordes con escalón
+vec3 smoothed(vec2 p){vec2 e=1./res;vec3 m=texture(A,p).rgb,w=vec3(.3,.59,.11);
+  vec3 a=texture(A,p+vec2(-e.x,e.y)*.7).rgb,b=texture(A,p+e*.7).rgb,c=texture(A,p-e*.7).rgb,d=texture(A,p+vec2(e.x,-e.y)*.7).rgb;
+  float la=min(1.,dot(a,w)),lb=min(1.,dot(b,w)),lc=min(1.,dot(c,w)),ld=min(1.,dot(d,w)),lo=min(min(la,lb),min(lc,ld)),hi=max(max(la,lb),max(lc,ld));
+  if(hi-lo<.07)return m;
+  vec2 g=vec2(-((la+lb)-(lc+ld)),(la+lc)-(lb+ld));g/=min(abs(g.x),abs(g.y))+.03;g=clamp(g,-6.,6.)*e;
+  return .5*(texture(A,p+g*.17).rgb+texture(A,p-g*.17).rgb);}
 float h(vec2 p){return fract(sin(dot(p,vec2(12.99,78.23)))*43758.55);}
 void main(){vec2 v=uv-.5,k=v*dot(v,v)*(.012+.05*kick);
-  vec3 c=vec3(texture(A,uv+k).r,texture(A,uv).g,texture(A,uv-k).b);
+  vec3 c=vec3(texture(A,uv+k).r,smoothed(uv).g,texture(A,uv-k).b);
+  vec3 sm=smoothed(uv);c.rb=mix(sm.rb,c.rb,clamp(kick*2.+.25,0.,1.));
   c+=texture(B1,uv).rgb*.28+texture(B2,uv).rgb*(.42+.5*kick);
   c*=1.-dot(v,v)*.7;c=c/(1.+max(0.,max(c.r,max(c.g,c.b))-.85)*.6);
   o=vec4(c+(h(uv*res+fract(T))-.5)*.022,1);}`;
@@ -256,6 +313,27 @@ const qmat = ([x, y, z, w]) => [1 - 2 * (y * y + z * z), 2 * (x * y + z * w), 2 
 const H = Math.PI / 2, HOME = [[0, 1, 0, 0], [0, 1, 0, -H], [0, 1, 0, 2 * H], [0, 1, 0, H], [1, 0, 0, H], [1, 0, 0, -H]].map(a => qaxis(...a));
 const NORMAL = [[0, 0, 1], [1, 0, 0], [0, 0, -1], [-1, 0, 0], [0, 1, 0], [0, -1, 0]];
 let q = qmul(qaxis(1, 0.6, 0, 1.9), HOME[0]), vel = [0, 0, 0], goal = 0, drag = null, stir = 0, pulse = 0, spin = 0, lamp = [...LAMPS[0]], idle = 0, clock = 0;
+
+// ---------- LO QUE PASA FUERA ----------
+// Colores del humo: arriba, derecha y abajo, y cuánta luz hay
+const LIGHT = {
+  noche: [0.03, 0.09, 0.2, 0.1, 0.05, 0.2, 0.03, 0.07, 0.36, 0.6],
+  alba: [0.3, 0.17, 0.2, 0.42, 0.16, 0.08, 0.08, 0.12, 0.34, 0.95],
+  dia: [0.05, 0.27, 0.2, 0.27, 0.06, 0.1, 0.05, 0.1, 0.42, 1.12],
+  tarde: [0.4, 0.2, 0.05, 0.42, 0.07, 0.07, 0.16, 0.05, 0.26, 1.05],
+};
+let out = { rain: 0, cold: 0, wind: 0 }, wx = [0, 0, 0], light = null, flow = 20, grav = [0, -1, 0], gv = [0, 0, 0], level = 0, fake = 0;
+// Solo en Claude, donde no llega el tiempo real: probar cómo se vería
+const TRY = [["Ahora"], ["Lluvia", { rain: 1, cold: 0, wind: 0.2 }], ["Frío", { rain: 0, cold: 1, wind: 0 }], ["Viento", { rain: 0, cold: 0, wind: 1 }], ["Amanecer", 0, "alba"], ["Mediodía", 0, "dia"], ["Atardecer", 0, "tarde"], ["Noche", 0, "noche"]];
+function lightAt(now) {
+  if (TRY[fake][2]) return LIGHT[TRY[fake][2]];
+  const p = partsOf(now), s = sunOf(Date.UTC(p.year, p.month - 1, p.day, 12)), M = 6e4;
+  const keys = [[s.rise - 60 * M, "noche"], [s.rise + 10 * M, "alba"], [s.rise + 100 * M, "dia"], [s.set - 110 * M, "dia"], [s.set - 10 * M, "tarde"], [s.set + 60 * M, "noche"]];
+  if (now <= keys[0][0] || now >= keys[5][0]) return LIGHT.noche;
+  const i = keys.findIndex((k, n) => now < keys[n + 1][0]), [t0, a] = keys[i], [t1, b] = keys[i + 1], f = (now - t0) / (t1 - t0);
+  return LIGHT[a].map((v, n) => v + (LIGHT[b][n] - v) * f);
+}
+const dayLeft = now => { const p = partsOf(now); return 1 - (p.hour * 3600 + p.minute * 60 + p.second) / 86400; };
 
 let faces = readDay(Date.now()), shown = "";
 function refresh(force) {
@@ -357,6 +435,12 @@ gy.addEventListener("click", () => { if (gyroOn) { gyroOff(); keep(null); } else
   }
 })();
 
+const tryB = document.getElementById("probar");
+if (!window.PWA) {
+  tryB.hidden = false;
+  tryB.addEventListener("click", () => { fake = (fake + 1) % TRY.length; tryB.textContent = "Probar: " + TRY[fake][0].toLowerCase(); });
+}
+
 let atlasTex, start = () => {};
 if (!gl) { document.body.classList.add("flat"); refresh(); speak(); setInterval(() => { refresh(); speak(); }, 1000); }
 else {
@@ -368,10 +452,15 @@ else {
     return { p, u };
   };
   const pix = prog(PIX_V, PIX_F), cube = prog(QUAD, CUBE), blur = prog(QUAD, BLUR), last = prog(QUAD, LAST);
-  const quad = gl.createVertexArray(), dots = gl.createVertexArray(), COUNT = 3400;
+  const quad = gl.createVertexArray(), dots = gl.createVertexArray(), COUNT = 2400;
   const fill = (vao, slot, size, data) => { gl.bindVertexArray(vao); gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer()); gl.bufferData(gl.ARRAY_BUFFER, data, gl.STATIC_DRAW); gl.enableVertexAttribArray(slot); gl.vertexAttribPointer(slot, size, gl.FLOAT, false, 0, 0); };
   fill(quad, 0, 2, new Float32Array([-1, -1, 3, -1, -1, 3]));
-  fill(dots, 1, 4, Float32Array.from({ length: COUNT * 4 }, () => Math.random()));
+  const GRID = 12, sand = [];
+  for (let i = 0; i < GRID ** 3; i++) { const at = n => ((n + 0.5) / GRID * 2 - 1) * 0.9; sand.push(at(i % GRID), at((i / GRID | 0) % GRID), at(i / GRID / GRID | 0), -1 - Math.random()); }
+  // el nivel sale de contar una muestra de la rejilla: vale para cualquier postura del cubo
+  const probe = Array.from({ length: 343 }, (_, i) => [i % 7, (i / 7 | 0) % 7, i / 49 | 0].map(n => ((n + 0.5) / 7 * 2 - 1) * 0.93));
+  const free = Array.from({ length: COUNT * 4 }, (_, i) => (i % 4 === 3 ? (i < 420 * 4 ? Math.random() * 0.4 : 0.43 + Math.random() * 0.57) : Math.random()));
+  fill(dots, 1, 4, new Float32Array([...free, ...sand]));
   const half = !!gl.getExtension("EXT_color_buffer_float") || !!gl.getExtension("EXT_color_buffer_half_float");
   const tex = () => { const t = gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D, t); for (const [k, v] of [[gl.TEXTURE_MIN_FILTER, gl.LINEAR], [gl.TEXTURE_MAG_FILTER, gl.LINEAR], [gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE], [gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE]]) gl.texParameteri(gl.TEXTURE_2D, k, v); return t; };
   atlasTex = tex();
@@ -403,6 +492,16 @@ else {
       const sp = Math.hypot(...vel); if (sp > 1e-5) q = qnorm(qmul(qaxis(...vel, sp * dt), q));
       stir = Math.max(stir, Math.min(0.22, sp * 0.03));
     }
+    // tiempo, luz y arena van detrás, sin saltos
+    const w = TRY[fake][1] || out, want3 = [w.rain, w.cold, w.wind];
+    wx = wx.map((v, i) => v + (want3[i] - v) * Math.min(1, dt * 1.1));
+    const target = lightAt(Date.now()); light = light ? light.map((v, i) => v + (target[i] - v) * Math.min(1, dt * 1.3)) : target;
+    flow += dt * (calm ? 0.35 : 1) * (1 + wx[2] * 4) * (1 - wx[1] * 0.45);
+    const R = qmat(q), dn = [tilt[1] * 1.7 + wx[2] * 0.3 * Math.sin(clock * 1.9), -1, -tilt[0] * 0.8], lg = Math.hypot(...dn), pull = [0, 1, 2].map(i => (R[i * 3] * dn[0] + R[i * 3 + 1] * dn[1] + R[i * 3 + 2] * dn[2]) / lg);
+    gv = gv.map((v, i) => v + ((pull[i] - grav[i]) * 34 - v * 3.4) * dt); grav = grav.map((v, i) => v + gv[i] * dt);
+    const gl2 = Math.hypot(...grav) || 1; grav = grav.map(v => v / gl2);
+    const hs = probe.map(c => c[0] * grav[0] + c[1] * grav[1] + c[2] * grav[2]).sort((a, b) => b - a), at = dayLeft(Date.now()) * (hs.length - 1), lo = Math.floor(at);
+    level = hs[lo] + ((hs[lo + 1] ?? hs[lo]) - hs[lo]) * (at - lo);
     tilt = tilt.map((v, i) => v + (want[i] - v) * Math.min(1, dt * 9));
     spin += vel[1] * dt * 0.35;
     stir += -stir * Math.min(1, dt * 2.3); pulse = Math.max(0, pulse - dt * 0.75);
@@ -411,10 +510,10 @@ else {
   const paint = () => {
     size();
     const m = Math.min(W, Hh * 0.92), asp = [m / W, m / Hh], R = qmat(q), burst = pulse * pulse * (1 - pulse) * 4, T = clock + 20;
-    const pts = (side, b) => { gl.enable(gl.BLEND); gl.blendFunc(gl.ONE, gl.ONE); use(pix, { pour: [tilt[1], -tilt[0]], T, side, burst, spin, asp, R, lamp, px: m / b.div * 1.28 }); gl.bindVertexArray(dots); gl.drawArrays(gl.POINTS, 0, COUNT); gl.disable(gl.BLEND); };
+    const pts = (side, b) => { gl.enable(gl.BLEND); gl.blendFunc(gl.ONE, gl.ONE); use(pix, { pour: [tilt[1], -tilt[0]], grav, wx, level, F: flow, T, side, burst, spin, asp, R, lamp, px: m / b.div * 1.28 }); gl.bindVertexArray(dots); gl.drawArrays(gl.POINTS, 0, COUNT + (side < 0 ? GRID ** 3 : 0)); gl.disable(gl.BLEND); };
     into(bg); gl.clearColor(0, 0, 0, 1); gl.clear(gl.COLOR_BUFFER_BIT); pts(-1, bg);
     gauss(bg, f1, f2, 0); gauss(f2, w1, w2, 0);
-    into(scene); use(cube, { R, asp, T, stir: Math.max(0, stir - 0.02), pulse, lamp }, ["A", bg.t], ["B", w2.t], ["X", atlasTex]); tri();
+    into(scene); use(cube, { wx, F: flow, lum: light[9], c1: light.slice(0, 3), c2: light.slice(3, 6), c3: light.slice(6, 9), R, asp, T, stir: Math.max(0, stir - 0.02), pulse, lamp }, ["A", bg.t], ["B", w2.t], ["X", atlasTex]); tri();
     pts(1, scene);
     gauss(scene, g1, g2, 0.55); gauss(g2, w1, w2, 0);
     into(null); use(last, { T, kick: Math.max(burst, Math.min(0.5, Math.hypot(...vel) * 0.06)), res: [W, Hh] }, ["A", scene.t], ["B1", g2.t], ["B2", w2.t]); tri();
@@ -429,7 +528,7 @@ else {
   refresh(true);
   start = () => requestAnimationFrame(loop);
   cv.addEventListener("webglcontextlost", e => { e.preventDefault(); setTimeout(() => location.reload(), 300); });
-  if (window.__test) window.__cube = { step, paint, go, shake, look: () => gl.getError() }; else start();
+  if (window.__test) window.__cube = { step, paint, go, shake, look: () => gl.getError(), fake: i => { fake = i; } }; else start();
   setInterval(refresh, 1000);
 }
 
@@ -437,10 +536,12 @@ else {
 if (window.PWA) {
   const load = async () => {
     try {
-      const r = await fetch(`https://api.open-meteo.com/v1/forecast?latitude=${LAT}&longitude=${LON}&current=temperature_2m&daily=temperature_2m_max,temperature_2m_min,precipitation_probability_max&forecast_days=1&timezone=Europe%2FMadrid`);
+      const r = await fetch(`https://api.open-meteo.com/v1/forecast?latitude=${LAT}&longitude=${LON}&current=temperature_2m,apparent_temperature,precipitation,weather_code,wind_gusts_10m&wind_speed_unit=kmh&daily=temperature_2m_max,temperature_2m_min,precipitation_probability_max&forecast_days=1&timezone=Europe%2FMadrid`);
       if (!r.ok) return;
       const j = await r.json();
       sky = { t: Math.round(j.current.temperature_2m), hi: Math.round(j.daily.temperature_2m_max[0]), lo: Math.round(j.daily.temperature_2m_min[0]), rain: j.daily.precipitation_probability_max[0] ?? 0 };
+      const c = j.current, k = c.weather_code ?? 0, wet = (k >= 51 && k <= 67) || (k >= 80 && k <= 82) || k >= 95, unit = v => Math.max(0, Math.min(1, v || 0));
+      out = { rain: wet || c.precipitation > 0 ? unit(0.45 + (c.precipitation || 0) * 0.3) : 0, cold: (k >= 71 && k <= 77) || k === 85 || k === 86 ? 1 : unit((9 - (c.apparent_temperature ?? 20)) / 9), wind: unit(((c.wind_gusts_10m || 0) - 25) / 45) };
       refresh();
     } catch {}
   };
