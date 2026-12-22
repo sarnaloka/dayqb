@@ -30,15 +30,16 @@ nav button[aria-pressed=true]::after{opacity:1;transform:none}
 nav button:focus-visible,canvas:focus-visible{outline:2px solid #8fd6c4;outline-offset:-2px;border-radius:6px}
 #hdr{pointer-events:none;dynamic-range-limit:no-limit}
 [hidden]{display:none!important}
-#gyro,#hdrB,#probar{position:fixed;top:max(12px,env(safe-area-inset-top,0px));right:12px;height:44px;padding:0 14px;border:0;background:none;color:var(--dim);font:inherit;font-size:14px;cursor:pointer}
+#gyro,#hdrB,#fpsB,#probar{position:fixed;top:max(12px,env(safe-area-inset-top,0px));right:12px;height:44px;padding:0 14px;border:0;background:none;color:var(--dim);font:inherit;font-size:14px;cursor:pointer}
 #probar{right:auto;left:4px}
 #hdrB{top:calc(max(12px,env(safe-area-inset-top,0px)) + 44px)}
-#gyro::before,#hdrB::before{content:"";display:inline-block;width:9px;height:9px;margin-right:8px;border:1.5px solid currentColor}
-#gyro[aria-pressed=true],#hdrB[aria-pressed=true]{color:#fff}#gyro[aria-pressed=true]::before,#hdrB[aria-pressed=true]::before{background:#8fd6c4;border-color:#8fd6c4}
-#gyro:focus-visible,#hdrB:focus-visible,#probar:focus-visible{outline:2px solid #8fd6c4;outline-offset:-2px;border-radius:6px}
-#fps{position:fixed;left:0;right:0;top:calc(56px + env(safe-area-inset-top,0px));margin:0;text-align:center;font-size:14px;color:var(--dim);pointer-events:none;font-variant-numeric:tabular-nums}
+#fpsB{top:calc(max(12px,env(safe-area-inset-top,0px)) + 88px)}
+#gyro::before,#hdrB::before,#fpsB::before{content:"";display:inline-block;width:9px;height:9px;margin-right:8px;border:1.5px solid currentColor}
+#gyro[aria-pressed=true],#hdrB[aria-pressed=true],#fpsB[aria-pressed=true]{color:#fff}#gyro[aria-pressed=true]::before,#hdrB[aria-pressed=true]::before,#fpsB[aria-pressed=true]::before{background:#8fd6c4;border-color:#8fd6c4}
+#gyro:focus-visible,#hdrB:focus-visible,#fpsB:focus-visible,#probar:focus-visible{outline:2px solid #8fd6c4;outline-offset:-2px;border-radius:6px}
+#fps{position:fixed;left:0;right:0;bottom:calc(104px + env(safe-area-inset-bottom,0px));margin:0;text-align:center;font-size:17px;color:#fff;pointer-events:none;font-variant-numeric:tabular-nums}
 #nota{position:fixed;left:16px;right:16px;bottom:calc(76px + env(safe-area-inset-bottom,0px));margin:0;text-align:center;color:var(--ink);pointer-events:none}
-.flat #gyro,.flat #hdrB,.flat #probar,.flat #nota{display:none}
+.flat #gyro,.flat #hdrB,.flat #fpsB,.flat #probar,.flat #nota{display:none}
 #say{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
 .flat #say{position:static;width:auto;height:auto;clip-path:none;padding:20vh 24px;font-size:28px;text-align:center}
 .flat canvas,.flat nav{display:none}
@@ -51,6 +52,7 @@ nav button:focus-visible,canvas:focus-visible{outline:2px solid #8fd6c4;outline-
 <button type="button" id="gyro" aria-pressed="false" hidden>Giroscopio</button>
 <button type="button" id="probar" hidden>Probar: ahora</button>
 <button type="button" id="hdrB" aria-pressed="false" hidden>HDR</button>
+<button type="button" id="fpsB" aria-pressed="false">FPS</button>
 <p id="fps" hidden></p>
 <p id="nota" role="status"></p>
 <p id="say" role="status"></p>
@@ -366,15 +368,18 @@ function go(i, quiet) {
 nav.innerHTML = faces.map((f, i) => `<button type="button" id="cara${i}" aria-pressed="${!i}">${f.key}</button>`).join("");
 nav.addEventListener("click", e => { const i = [...nav.children].indexOf(e.target.closest("button")); if (i >= 0) go(i); });
 const fps = document.getElementById("fps");
+const fb = document.getElementById("fpsB");
 let holding = 0;
+const fpsShow = () => { fps.hidden = !fps.hidden; fps.textContent = "Midiendo..."; fb.setAttribute("aria-pressed", !fps.hidden); };
+fb.addEventListener("click", fpsShow);
 const shake = () => { pulse = 1; stir = 1; idle = -14; };
 
-cv.addEventListener("pointerdown", e => { drag = { x: e.clientX, y: e.clientY, far: 0, id: e.pointerId }; cv.setPointerCapture(e.pointerId); vel = [0, 0, 0];
-  clearTimeout(holding); holding = setTimeout(() => { if (drag && drag.far < 8) { drag.far = 99; fps.hidden = !fps.hidden; fps.textContent = "Midiendo"; } }, 700); });
+cv.addEventListener("pointerdown", e => { drag = { x: e.clientX, y: e.clientY, x0: e.clientX, y0: e.clientY, far: 0, id: e.pointerId }; cv.setPointerCapture(e.pointerId); vel = [0, 0, 0];
+  clearTimeout(holding); holding = setTimeout(() => { if (drag && drag.far < 8) { drag.far = 99; fpsShow(); } }, 700); });
 cv.addEventListener("pointermove", e => {
   if (!drag || e.pointerId !== drag.id) return;
   const dx = e.clientX - drag.x, dy = e.clientY - drag.y, k = 3.4 / Math.min(innerWidth, innerHeight);
-  drag.x = e.clientX; drag.y = e.clientY; drag.far += Math.hypot(dx, dy);
+  drag.x = e.clientX; drag.y = e.clientY; drag.far = Math.max(drag.far, Math.hypot(e.clientX - drag.x0, e.clientY - drag.y0));
   q = qnorm(qmul(qaxis(dy, dx, 0, Math.hypot(dx, dy) * k), q));
   vel = [vel[0] * 0.6 + dy * k * 24, vel[1] * 0.6 + dx * k * 24, 0]; stir = Math.max(stir, 0.15); idle = -14;
 });
