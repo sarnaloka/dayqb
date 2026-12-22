@@ -1,0 +1,452 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<title>Cubo del día vivo</title>
+<meta name="claude:search" content="Panel del día en 3D: un cubo de cristal ahumado gira en tiempo real sobre negro, con píxeles que fluyen dentro y alrededor, escarcha, desenfoque y bloom. Cada cara enseña una cosa: hora, sol, luna, fecha, año y cuenta atrás. Se arrastra o se inclina el móvil para girarlo, y se toca o se agita para que los píxeles exploten. Reloj 3D, salvapantallas, widget animado en WebGL.">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#000000">
+<script>window.PWA = 1; if ("serviceWorker" in navigator) addEventListener("load", () => navigator.serviceWorker.register("./sw.js").catch(() => {}));</script>
+<link rel="manifest" href="./manifest.webmanifest">
+<link rel="apple-touch-icon" href="./icon-192.png">
+<link rel="icon" href="./icon-192.png">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Cubo">
+<style>
+:root{color-scheme:dark;--ink:#f3f5f7;--dim:#a9b0ba}
+*{box-sizing:border-box;min-width:0}
+html,body{height:100%;margin:0;background:#000;color:var(--ink);overflow:hidden}
+body{font:600 15px/1.3 "Helvetica Neue",Helvetica,Arial,system-ui,sans-serif;-webkit-user-select:none;user-select:none;-webkit-tap-highlight-color:transparent}
+canvas{position:fixed;inset:0;width:100%;height:100%;touch-action:none;cursor:grab;outline:0}
+canvas:active{cursor:grabbing}
+nav{position:fixed;left:0;right:0;bottom:0;display:grid;grid-template-columns:repeat(6,minmax(0,1fr));max-width:520px;margin:auto;padding:0 10px max(14px,env(safe-area-inset-bottom,0px))}
+nav button{height:48px;border:0;background:none;color:var(--dim);font:inherit;font-size:14px;padding:0;position:relative;cursor:pointer;transition:color .3s}
+nav button::after{content:"";position:absolute;left:50%;bottom:5px;width:5px;height:5px;margin-left:-2.5px;background:currentColor;opacity:0;transform:scale(3);transition:.4s}
+nav button[aria-pressed=true]{color:#fff}
+nav button[aria-pressed=true]::after{opacity:1;transform:none}
+nav button:focus-visible,canvas:focus-visible{outline:2px solid #8fd6c4;outline-offset:-2px;border-radius:6px}
+#gyro{position:fixed;top:max(12px,env(safe-area-inset-top,0px));right:12px;height:44px;padding:0 14px;border:0;background:none;color:var(--dim);font:inherit;font-size:14px;cursor:pointer}
+#gyro::before{content:"";display:inline-block;width:9px;height:9px;margin-right:8px;border:1.5px solid currentColor}
+#gyro[aria-pressed=true]{color:#fff}#gyro[aria-pressed=true]::before{background:#8fd6c4;border-color:#8fd6c4}
+#gyro:focus-visible{outline:2px solid #8fd6c4;outline-offset:-2px;border-radius:6px}
+#nota{position:fixed;left:16px;right:16px;bottom:calc(76px + env(safe-area-inset-bottom,0px));margin:0;text-align:center;color:var(--ink);pointer-events:none}
+.flat #gyro,.flat #nota{display:none}
+#say{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
+.flat #say{position:static;width:auto;height:auto;clip-path:none;padding:20vh 24px;font-size:28px;text-align:center}
+.flat canvas,.flat nav{display:none}
+@media (prefers-reduced-motion:reduce){nav button,nav button::after{transition:none}}
+</style>
+</head>
+<body>
+<canvas id="gl" tabindex="0" role="img" aria-label="Cubo de cristal con la hora y los datos del día. Flechas para girarlo, espacio para agitar los píxeles."></canvas>
+<button type="button" id="gyro" aria-pressed="false" hidden>Giroscopio</button>
+<p id="nota" role="status"></p>
+<p id="say" role="status"></p>
+<nav id="nav" aria-label="Caras del cubo"></nav>
+
+<script>
+{
+// ---------- DATOS DEL DÍA (se calculan aquí, sin red) ----------
+const ZONE = "Europe/Madrid", LAT = 41.39, LON = 2.17, DAY = 864e5, D2R = Math.PI / 180;
+const fmt = o => new Intl.DateTimeFormat("es-ES", { timeZone: ZONE, ...o });
+const F = {
+  hm: fmt({ hour: "2-digit", minute: "2-digit", hourCycle: "h23" }), wd: fmt({ weekday: "long" }), mon: fmt({ month: "long" }),
+  parts: new Intl.DateTimeFormat("en-CA", { timeZone: ZONE, year: "numeric", month: "numeric", day: "numeric", hour: "numeric", minute: "numeric", second: "numeric", hourCycle: "h23" }),
+};
+const partsOf = ms => Object.fromEntries(F.parts.formatToParts(ms).map(p => [p.type, +p.value]));
+
+// Salida y puesta de sol: ecuación del amanecer
+function sunOf(ms) {
+  const n = Math.round(ms / DAY - 10957.5 + LON / 360), J = n - LON / 360;
+  const M = (357.5291 + 0.98560028 * J) % 360, C = 1.9148 * Math.sin(M * D2R) + 0.02 * Math.sin(2 * M * D2R) + 0.0003 * Math.sin(3 * M * D2R);
+  const L = (M + C + 282.9372) % 360, noon = J + 0.0053 * Math.sin(M * D2R) - 0.0069 * Math.sin(2 * L * D2R);
+  const dec = Math.asin(Math.sin(L * D2R) * Math.sin(23.44 * D2R));
+  const w = Math.acos((Math.sin(-0.833 * D2R) - Math.sin(LAT * D2R) * Math.sin(dec)) / (Math.cos(LAT * D2R) * Math.cos(dec))) / D2R / 360;
+  const at = j => (j + 10957.5) * DAY;
+  return { rise: at(noon - w), set: at(noon + w) };
+}
+const MOONS = ["Luna nueva", "Creciente", "Cuarto crec.", "Gibosa crec.", "Luna llena", "Gibosa meng.", "Cuarto meng.", "Menguante"];
+const span = ms => { const m = Math.max(0, Math.ceil(ms / 6e4)); return m < 60 ? m + " min" : Math.floor(m / 60) + " h " + (m % 60) + " min"; };
+
+let sky = null; // solo en la versión PWA: tiempo real
+function readDay(now) {
+  const p = partsOf(now), noon = Date.UTC(p.year, p.month - 1, p.day, 12), s = sunOf(noon);
+  const next = now < s.rise ? ["Sale", s.rise] : now < s.set ? ["Se pone", s.set] : ["Sale", sunOf(noon + DAY).rise];
+  const turn = (((now - 947182440000) / DAY / 29.530588) % 1 + 1) % 1, lit = Math.round((1 - Math.cos(turn * 2 * Math.PI)) * 50);
+  const doy = Math.round((Date.UTC(p.year, p.month - 1, p.day) - Date.UTC(p.year, 0, 1)) / DAY), len = Math.round((Date.UTC(p.year + 1, 0, 1) - Date.UTC(p.year, 0, 1)) / DAY);
+  const left = len - doy, frac = (p.hour * 3600 + p.minute * 60 + p.second) / 86400;
+  const faces = [
+    { key: "Hora", top: F.wd.format(now), big: F.hm.format(now), low: 23 - p.hour ? "quedan " + (23 - p.hour) + " h" : "última hora", bar: p.second / 60 },
+    { key: "Sol", top: next[0], big: F.hm.format(next[1]), low: "en " + span(next[1] - now), arc: (now - s.rise) / (s.set - s.rise) },
+    { key: "Luna", top: MOONS[Math.round(turn * 8) % 8], moon: turn, low: lit + " % de luz" },
+    { key: "Fecha", top: F.wd.format(now), big: String(p.day), low: F.mon.format(now) },
+    { key: "Año", top: String(p.year), big: Math.floor((doy + frac) / len * 100) + "%", low: "día " + (doy + 1) + " de " + len, bar: (doy + frac) / len },
+    { key: "Quedan", top: "Quedan", big: String(left), low: (left === 1 ? "día" : "días") + " para " + (p.year + 1) },
+  ];
+  if (sky) {
+    faces[4] = { key: "Tiempo", top: "Barcelona", big: sky.t + "°", low: sky.lo + "° / " + sky.hi + "°" };
+    faces[5] = { key: "Lluvia", top: "Lluvia", big: sky.rain + "%", low: sky.rain >= 50 ? "pilla paraguas" : "sin lío", bar: sky.rain / 100 };
+  }
+  return faces;
+}
+
+// ---------- ATLAS: cada cara es una rejilla de 112 píxeles ----------
+const N = 112, SS = 2, atlas = document.createElement("canvas"), a2 = atlas.getContext("2d", { willReadFrequently: false });
+atlas.width = N * 3 * SS; atlas.height = N * 2 * SS;
+function drawFace(f, i) {
+  const c = a2;
+  c.save(); c.translate((i % 3) * N * SS, (i / 3 | 0) * N * SS); c.scale(SS, SS);
+  c.beginPath(); c.rect(0, 0, N, N); c.clip(); c.fillStyle = "#fff"; c.strokeStyle = "#fff"; c.textAlign = "center"; c.textBaseline = "alphabetic";
+  const word = (t, y, size, max, a = 1) => { c.globalAlpha = a; c.font = `800 ${size}px "Helvetica Neue",Helvetica,Arial,system-ui,sans-serif`; const w = c.measureText(t).width; if (w > max) c.font = c.font.replace(/[\d.]+px/, size * max / w + "px"); c.fillText(t, N / 2, y); };
+  word(f.top[0].toUpperCase() + f.top.slice(1), 30, 16.5, 92, 1);
+  if (f.big) word(f.big, 71, f.big.length > 4 ? 36 : 46, 92);
+  if (f.moon != null) {
+    // disco con su terminador
+    const r = 21, x = N / 2, y = 57, k = Math.cos(f.moon * 2 * Math.PI), wax = f.moon < 0.5;
+    c.globalAlpha = 0.16; c.beginPath(); c.arc(x, y, r, 0, 7); c.fill();
+    c.globalAlpha = 1; c.beginPath(); c.arc(x, y, r, -Math.PI / 2, Math.PI / 2, !wax);
+    c.ellipse(x, y, Math.abs(k) * r, r, 0, Math.PI / 2, -Math.PI / 2, wax === k > 0); c.fill();
+  }
+  word(f.low, 90, 15, 94, 1);
+  if (f.bar != null) { c.globalAlpha = 0.2; c.fillRect(16, 98, 80, 3); c.globalAlpha = 1; c.fillRect(16, 98, Math.round(80 * Math.min(1, f.bar)), 3); }
+  if (f.arc != null) { const y = 100, v = Math.max(0, Math.min(1, f.arc)); c.globalAlpha = 0.25; c.fillRect(16, y, 80, 1); c.globalAlpha = 1; c.fillRect(16, y, 80 * v, 1); c.beginPath(); c.arc(16 + 80 * v, y + 0.5, 3.4, 0, 7); c.fill(); }
+  c.restore();
+}
+
+// ---------- WEBGL ----------
+const cv = document.getElementById("gl"), say = document.getElementById("say"), nav = document.getElementById("nav");
+const gl = cv.getContext("webgl2", { alpha: false, antialias: false, powerPreference: "high-performance", preserveDrawingBuffer: !!window.__test });
+const NOISE = `
+float h1(vec3 p){p=fract(p*.3183+.1);p*=17.;return fract(p.x*p.y*p.z*(p.x+p.y+p.z));}
+float vn(vec3 x){vec3 i=floor(x),f=fract(x);f=f*f*(3.-2.*f);
+return mix(mix(mix(h1(i),h1(i+vec3(1,0,0)),f.x),mix(h1(i+vec3(0,1,0)),h1(i+vec3(1,1,0)),f.x),f.y),mix(mix(h1(i+vec3(0,0,1)),h1(i+vec3(1,0,1)),f.x),mix(h1(i+vec3(0,1,1)),h1(i+vec3(1,1,1)),f.x),f.y),f.z);}`;
+const HEAD = `#version 300 es
+precision highp float;`;
+const QUAD = HEAD + `in vec2 q;out vec2 uv;void main(){uv=q*.5+.5;gl_Position=vec4(q,0,1);}`;
+
+// Píxeles: sin estado, su sitio sale de la semilla y del tiempo
+const PIX_V = HEAD + `
+in vec4 s; uniform float T,side,burst,px,spin;uniform vec2 asp,pour;uniform mat3 R;uniform vec3 lamp;out vec4 col;out float soft;
+void main(){
+  float inside=step(s.w,.42),t=T*.16;vec3 p;
+  if(inside>.5){
+    // corriente dentro del cubo, a saltos de rejilla
+    vec3 k=s.xyz*6.283;
+    p=vec3(sin(k.x+t*2.1+sin(k.y+t*1.3)*1.4),sin(k.y+t*1.7+sin(k.z-t)*1.5),sin(k.z+t*1.9+sin(k.x+t*1.1)*1.3))*.86;
+    vec3 g0=transpose(R)*vec3(pour,0);p=clamp(p+g0*(1.1+s.y*1.5),-.93,.93);
+    p*=1.+burst*(.5+s.x*1.6);
+    vec3 g=floor(p*11.)/11.+.045;p=mix(p,g,.88);
+    p=R*p;
+  }else{
+    // cintas que rodean el cubo
+    float lane=floor(s.y*4.),a=s.x*6.283+t*(1.1+lane*.35)*(mod(lane,2.)*2.-1.)+spin;
+    float r=1.75+lane*.42+.22*sin(a*3.+T*.4+lane)+(s.z-.5)*.5+burst*(s.z*2.2);
+    p=vec3(cos(a)*r,(lane-1.5)*.5+.42*sin(a*2.+T*.31+lane*1.7)+(s.z-.5)*(.34+.9*s.w*s.w),sin(a)*r);
+    p.yz=mat2(.94,-.34,.34,.94)*p.yz;p.xy=mat2(.96,.28,-.28,.96)*p.xy;
+    p=mix(p,floor(p*9.)/9.,.6);p.xy+=pour*(.35+.25*s.z)*(1.+p.z*.3);
+  }
+  float d=5.-p.z;
+  if(side*p.z<0.||(inside>.5&&side>0.)){gl_Position=vec4(9);return;}
+  float blur=abs(p.z-.7)*.55*(1.-inside);
+  gl_Position=vec4((p.xy/(d*.35)+vec2(0,.13))*asp,0,1);
+  float tw=.45+.55*sin(T*(1.+s.z*3.)+s.x*40.),sz=(inside>.5?.0125+.006*s.z:.005+.011*s.z*s.z)*(1.+blur*4.);
+  gl_PointSize=max(1.5,sz*px*5./d);
+  vec3 c=mix(lamp,mix(vec3(.55,.95,.82),vec3(.55,.62,1.),s.z),.45);
+  soft=clamp(blur*.8,.04,1.);
+  col=vec4(c*(.12+.95*tw*tw*tw)/(1.+blur*blur*9.),1)*(inside>.5?.8:.75);
+}`;
+const PIX_F = HEAD + `in vec4 col;in float soft;out vec4 o;void main(){vec2 p=abs(gl_PointCoord-.5);float d=mix(max(p.x,p.y),length(p),soft);o=col*(1.-smoothstep(.5-soft*.5,.5,d));}`;
+
+// El cristal
+const CUBE = HEAD + NOISE + `
+in vec2 uv;out vec4 o;uniform sampler2D A,B,X;uniform mat3 R;uniform vec2 asp;uniform float T,stir,pulse;uniform vec3 lamp;
+const float G=112.;
+int faceOf(vec3 n){return n.z>.5?0:n.x>.5?1:n.z<-.5?2:n.x<-.5?3:n.y>.5?4:5;}
+vec2 onFace(vec3 p,int f){vec2 v=f==0?p.xy:f==1?vec2(-p.z,p.y):f==2?vec2(-p.x,p.y):f==3?vec2(p.z,p.y):f==4?vec2(p.x,-p.z):p.xz;return v*.5+.5;}
+float ink(vec2 u,int f,float w,float amt){
+  vec2 c=floor(u*G),m=(c+.5)/G;
+  vec2 fl=vec2(vn(vec3(m*7.,T*.7)),vn(vec3(m.yx*7.+9.,T*.7)))-.5;
+  vec2 st=fl*amt*.06;
+  m=clamp(m+st,.01,.99);
+  float a=texture(X,(vec2(float(f%3),1.-float(f/3))+m)/vec2(3,2)).r;
+  a*=1.-amt*.3*h1(vec3(c,floor(T*9.)));
+  vec2 q=abs(fract(u*G)-.5);float r=.47*sqrt(a),d=max(q.x,q.y);
+  float dots=(1.-smoothstep(r-w*.6,r+w*.6+.01,d))*step(.06,a);
+  return mix(dots,a*.92,smoothstep(.3,.62,w))*(.86+.14*sin(T*2.2+c.y*.35+c.x*.12));
+}
+vec3 film(float t){return .5+.5*cos(6.283*(t+vec3(0,.36,.68)));}
+void main(){
+  vec2 p=(uv*2.-1.)/asp-vec2(0,.13);
+  vec3 back=texture(A,uv).rgb;
+  vec3 rd0=normalize(vec3(p*.35,-1.)),ro=transpose(R)*vec3(0,0,5),rd=transpose(R)*rd0;
+  rd+=step(abs(rd),vec3(1e-4))*1e-4;
+  vec3 t1=(-1.-ro)/rd,t2=(1.-ro)/rd,lo=min(t1,t2),hi=max(t1,t2);
+  float tn=max(lo.x,max(lo.y,lo.z)),tf=min(hi.x,min(hi.y,hi.z));
+  vec3 P=ro+rd*tn;
+  float w=length(vec2(length(dFdx(P)),length(dFdy(P))))*.5*G*.72;
+  float r0=length(p);
+  if(tn>tf){o=vec4(back+lamp*.05*exp(-max(0.,r0-.55)*5.),1);return;}
+  vec3 n=-sign(rd)*step(lo.yzx,lo.xyz)*step(lo.zxy,lo.xyz);int f=faceOf(n);
+  P=clamp(P,-1.,1.);vec2 u=onFace(P,f),e=abs(u*2.-1.);float ed=max(e.x,e.y);
+  // canto pulido
+  float rim=smoothstep(.9,1.,ed);vec3 m=normalize(n+(1.-abs(n))*sign(P)*smoothstep(.88,1.,abs(P))*.8);
+  // escarcha: crece desde los cantos, con agujas
+  vec3 fp=P*2.3+vec3(0,T*.03,0);
+  float cloud=vn(fp)*.55+vn(fp*2.3)*.3+vn(fp*5.1)*.15,grow=.62+.1*sin(T*.23)+.16*pulse;
+  float frost=smoothstep(.55,1.05,ed*.72+cloud*.62*grow+.05);
+  float needle=pow(1.-abs(vn(P*vec3(13,17,15)+cloud*5.)*2.-1.),7.)*frost;
+  // doblar la luz
+  vec3 jit=(vec3(vn(P*31.),vn(P*31.+7.),vn(P*31.+13.))-.5)*frost*.16;
+  vec3 rr=refract(rd,normalize(m+jit),.7);vec3 s=P+rr*.002,h=max((-1.-s)/rr,(1.-s)/rr);
+  float dist=min(h.x,min(h.y,h.z));vec3 E=s+rr*dist,en=step(h,h.yzx)*step(h,h.zxy)*sign(E);
+  vec3 wr=R*E;vec2 su=(wr.xy/((5.-wr.z)*.35)+vec2(0,.13))*asp*.5+.5;
+  vec2 ca=(su-uv)*.05+m.xy*.002;
+  vec3 sharp=vec3(texture(A,su+ca).r,texture(A,su).g,texture(A,su-ca).b),blur=texture(B,su).rgb;
+  // humo de color: verde, vino y azul que derivan
+  vec3 S=(P+E)*.5;float q=vn(S*1.1+vec3(T*.09,-T*.06,T*.05)),q2=vn(S*1.4-vec3(T*.07,T*.08,0));vec2 sp=p*1.35;
+  vec3 smoke=vec3(.05,.27,.2)*exp(-dot(sp-vec2(-.55,.5),sp-vec2(-.55,.5))*1.3)*(.5+q)
+    +vec3(.27,.06,.1)*exp(-dot(sp-vec2(.6,.05),sp-vec2(.6,.05))*2.)*(.4+q2*1.2)
+    +vec3(.05,.1,.42)*exp(-dot(sp-vec2(0,-.6),sp-vec2(0,-.6))*1.9)*(.4+q*1.2)+lamp*.07*q2;
+  vec3 c=smoke*.8+mix(sharp*.9,blur*1.15,clamp(frost*2.2,0.,1.));
+  // la cara de atrás se lee del revés a través del cristal
+  int bf=faceOf(en);c+=lamp*ink(onFace(clamp(E,-1.,1.),bf),bf,.9,stir)*.13*(1.-frost);
+  float be=max(max(min(abs(E.x),abs(E.y)),min(abs(E.y),abs(E.z))),min(abs(E.x),abs(E.z)));
+  c+=film(dot(E,vec3(.3,.4,.2))+T*.03)*smoothstep(.955,1.,be)*.22;
+  // reflejos: ventana alta que se desliza, y luz rasante
+  vec3 rf=R*reflect(rd,m);float win=smoothstep(.16,.0,abs(rf.x+.42-rf.y*.25))*smoothstep(-.3,.5,rf.y);
+  float fr=pow(1.-max(0.,dot(-rd,m)),4.);
+  c+=vec3(.75,.9,1.)*(win*.16+fr*.22);
+  // cantos irisados, con dos vetas oscuras
+  float vein=1.-.8*exp(-pow((rim-.35)/.13,2.))-.6*exp(-pow((rim-.8)/.09,2.));
+  c=mix(c,c*.5+film(dot(P,vec3(.35,.5,.27))+rim*.5+T*.045)*vec3(.4,.44,.5)*vein+vec3(.06,.08,.1),rim);
+  c+=vec3(.85,.95,1.)*(needle*.16+frost*.045);
+  float glint=step(.985,h1(floor(P*46.)+floor(T*1.5)*.13))*frost;c+=glint*.7;
+  c*=mix(1.,.55,smoothstep(.95,.3,ed)*.75);
+  // onda al tocar
+  float wave=exp(-pow((length(u-.5)-(1.-pulse)*.9)*14.,2.))*pulse;c+=(lamp+.25)*wave*.6*step(.5,fract(u.x*28.))*step(.5,fract(u.y*28.));
+  float a=ink(u,f,w,stir);
+  // sombra blanda bajo las letras, para que se lean
+  float sh=0.;for(int i=0;i<8;i++){float g=float(i)*.785;vec2 k=clamp(u+vec2(cos(g),sin(g))*(i%2==0?.028:.055),.01,.99);sh+=texture(X,(vec2(float(f%3),1.-float(f/3))+k)/vec2(3,2)).r;}
+  c*=1.-.78*smoothstep(0.,.32,sh*.125)*(1.-stir*.7);
+  float front=smoothstep(.15,.6,dot(R*n,vec3(0,0,1)));
+  c=mix(c,vec3(1.02)+lamp*.12,a*mix(.45,1.,front)*(1.-rim));
+  o=vec4(c,1);
+}`;
+const BLUR = HEAD + `in vec2 uv;out vec4 o;uniform sampler2D A;uniform vec2 d;uniform float cut;
+vec3 g(vec2 p){vec3 c=texture(A,p).rgb;return c*smoothstep(cut,cut+.45,max(c.r,max(c.g,c.b))+(cut>0.?0.:1.));}
+void main(){vec3 c=g(uv)*.2270;c+=(g(uv+d*1.385)+g(uv-d*1.385))*.3162;c+=(g(uv+d*3.231)+g(uv-d*3.231))*.0703;o=vec4(c,1);}`;
+const LAST = HEAD + `in vec2 uv;out vec4 o;uniform sampler2D A,B1,B2;uniform float T,kick;uniform vec2 res;
+float h(vec2 p){return fract(sin(dot(p,vec2(12.99,78.23)))*43758.55);}
+void main(){vec2 v=uv-.5,k=v*dot(v,v)*(.012+.05*kick);
+  vec3 c=vec3(texture(A,uv+k).r,texture(A,uv).g,texture(A,uv-k).b);
+  c+=texture(B1,uv).rgb*.28+texture(B2,uv).rgb*(.42+.5*kick);
+  c*=1.-dot(v,v)*.7;c=c/(1.+max(0.,max(c.r,max(c.g,c.b))-.85)*.6);
+  o=vec4(c+(h(uv*res+fract(T))-.5)*.022,1);}`;
+
+const LAMPS = [[0.35, 0.9, 0.7], [1, 0.52, 0.25], [0.55, 0.68, 1], [0.95, 0.35, 0.42], [0.2, 0.75, 0.95], [0.3, 0.45, 1]];
+const calm = matchMedia("(prefers-reduced-motion: reduce)").matches;
+
+// ---------- GIROS ----------
+const qmul = (a, b) => [a[3] * b[0] + a[0] * b[3] + a[1] * b[2] - a[2] * b[1], a[3] * b[1] - a[0] * b[2] + a[1] * b[3] + a[2] * b[0], a[3] * b[2] + a[0] * b[1] - a[1] * b[0] + a[2] * b[3], a[3] * b[3] - a[0] * b[0] - a[1] * b[1] - a[2] * b[2]];
+const qaxis = (x, y, z, t) => { const l = Math.hypot(x, y, z) || 1, s = Math.sin(t / 2) / l; return [x * s, y * s, z * s, Math.cos(t / 2)]; };
+const qnorm = q => { const l = Math.hypot(...q); return q.map(v => v / l); };
+const qmat = ([x, y, z, w]) => [1 - 2 * (y * y + z * z), 2 * (x * y + z * w), 2 * (x * z - y * w), 2 * (x * y - z * w), 1 - 2 * (x * x + z * z), 2 * (y * z + x * w), 2 * (x * z + y * w), 2 * (y * z - x * w), 1 - 2 * (x * x + y * y)];
+const H = Math.PI / 2, HOME = [[0, 1, 0, 0], [0, 1, 0, -H], [0, 1, 0, 2 * H], [0, 1, 0, H], [1, 0, 0, H], [1, 0, 0, -H]].map(a => qaxis(...a));
+const NORMAL = [[0, 0, 1], [1, 0, 0], [0, 0, -1], [-1, 0, 0], [0, 1, 0], [0, -1, 0]];
+let q = qmul(qaxis(1, 0.6, 0, 1.9), HOME[0]), vel = [0, 0, 0], goal = 0, drag = null, stir = 0, pulse = 0, spin = 0, lamp = [...LAMPS[0]], idle = 0, clock = 0;
+
+let faces = readDay(Date.now()), shown = "";
+function refresh(force) {
+  faces = readDay(Date.now());
+  const sig = JSON.stringify(faces);
+  if (!force && sig === shown) return;
+  shown = sig;
+  a2.fillStyle = "#000"; a2.globalAlpha = 1; a2.fillRect(0, 0, atlas.width, atlas.height);
+  faces.forEach(drawFace);
+  if (gl) { gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, atlasTex); gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, true); gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, atlas); gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false); }
+  faces.forEach((f, i) => { if (nav.children[i] && nav.children[i].textContent !== f.key) nav.children[i].textContent = f.key; });
+}
+const speak = () => { const f = faces[goal]; say.textContent = [f.top, f.big, f.low].filter(Boolean).join(", "); };
+function go(i, quiet) {
+  goal = i; idle = quiet ? 0 : -14; stir = Math.max(stir, 0.2);
+  [...nav.children].forEach((b, k) => b.setAttribute("aria-pressed", k === i));
+  if (!quiet) speak();
+}
+nav.innerHTML = faces.map((f, i) => `<button type="button" id="cara${i}" aria-pressed="${!i}">${f.key}</button>`).join("");
+nav.addEventListener("click", e => { const i = [...nav.children].indexOf(e.target.closest("button")); if (i >= 0) go(i); });
+const shake = () => { pulse = 1; stir = 1; idle = -14; };
+
+cv.addEventListener("pointerdown", e => { drag = { x: e.clientX, y: e.clientY, far: 0, id: e.pointerId }; cv.setPointerCapture(e.pointerId); vel = [0, 0, 0]; });
+cv.addEventListener("pointermove", e => {
+  if (!drag || e.pointerId !== drag.id) return;
+  const dx = e.clientX - drag.x, dy = e.clientY - drag.y, k = 3.4 / Math.min(innerWidth, innerHeight);
+  drag.x = e.clientX; drag.y = e.clientY; drag.far += Math.hypot(dx, dy);
+  q = qnorm(qmul(qaxis(dy, dx, 0, Math.hypot(dx, dy) * k), q));
+  vel = [vel[0] * 0.6 + dy * k * 24, vel[1] * 0.6 + dx * k * 24, 0]; stir = Math.max(stir, 0.15); idle = -14;
+});
+const drop = e => {
+  if (!drag) return;
+  const tap = drag.far < 8 && e.type === "pointerup"; drag = null;
+  if (tap) return shake();
+  // la cara que quedará delante con la inercia que lleva
+  const sp = Math.hypot(...vel), on = qmat(qmul(qaxis(vel[0], vel[1], 0, Math.min(1.1, sp * 0.16)), q));
+  let best = 0, top = -2; NORMAL.forEach((n, i) => { const z = on[2] * n[0] + on[5] * n[1] + on[8] * n[2]; if (z > top) { top = z; best = i; } });
+  go(best);
+};
+cv.addEventListener("pointerup", drop); cv.addEventListener("pointercancel", drop);
+const RING = [[1, 3], [2, 0], [3, 1], [0, 2], [1, 3], [1, 3]];
+cv.addEventListener("keydown", e => {
+  const k = e.key;
+  if (k === "ArrowRight") go(RING[goal][0]); else if (k === "ArrowLeft") go(RING[goal][1]);
+  else if (k === "ArrowUp") go(goal === 5 ? 0 : 4); else if (k === "ArrowDown") go(goal === 4 ? 0 : 5);
+  else if (k === " " || k === "Enter") shake(); else return;
+  e.preventDefault();
+});
+
+// ---------- GIROSCOPIO ----------
+let tilt = [0, 0], want = [0, 0], base = null, heard = 0, lastShake = 0, gyroOn = false, perm = null, state = "";
+const gy = document.getElementById("gyro"), note = document.getElementById("nota");
+const tell = t => { note.textContent = t; clearTimeout(tell.t); tell.t = setTimeout(() => { note.textContent = ""; }, 5000); };
+const keep = v => { try { v == null ? localStorage.removeItem("gyro") : localStorage.setItem("gyro", v); } catch {} };
+const kept = () => { try { return localStorage.getItem("gyro"); } catch { return null; } };
+function onTilt(e) {
+  if (e.beta == null || e.gamma == null) return;
+  heard++;
+  const now = qmul(qmul(qaxis(0, 0, 1, (e.alpha || 0) * D2R), qaxis(1, 0, 0, e.beta * D2R)), qaxis(0, 1, 0, e.gamma * D2R));
+  if (!base) base = now;
+  // giro respecto a cómo lo tenías, que se recentra poco a poco
+  const inv = [-base[0], -base[1], -base[2], base[3]];
+  let d = qmul(inv, now); if (d[3] < 0) d = d.map(v => -v);
+  const dot = base.reduce((a, v, i) => a + v * now[i], 0) < 0 ? -1 : 1;
+  base = qnorm(base.map((v, i) => v + (dot * now[i] - v) * 0.004));
+  const a = -((screen.orientation && screen.orientation.angle) || 0) * D2R, x = 2 * d[0], y = 2 * d[1], cap = v => Math.max(-0.6, Math.min(0.6, v));
+  want = [cap(x * Math.cos(a) - y * Math.sin(a)), cap(x * Math.sin(a) + y * Math.cos(a))];
+}
+function onShake(e) {
+  const a = e.acceleration; if (!a || a.x == null) return;
+  const t = performance.now();
+  if (Math.hypot(a.x, a.y, a.z) > 14 && t - lastShake > 900) { lastShake = t; shake(); }
+}
+const paintGyro = () => { gy.setAttribute("aria-pressed", gyroOn); };
+function gyroOff() { removeEventListener("deviceorientation", onTilt); removeEventListener("devicemotion", onShake); gyroOn = false; base = null; want = [0, 0]; paintGyro(); }
+async function gyroStart(quiet) {
+  if (gyroOn) return;
+  try {
+    // dentro de Claude, primero su permiso; al aceptarlo la página se recarga
+    if (perm && state !== "granted") { keep("1"); await perm.request(["motion"]); state = await perm.state("motion"); }
+    for (const E of [window.DeviceOrientationEvent, window.DeviceMotionEvent]) if (E && E.requestPermission && (await E.requestPermission()) !== "granted") throw 0;
+  } catch { if (!quiet) { keep(null); tell("Sin permiso para el sensor. Vuelve a tocar para intentarlo."); } return; }
+  heard = 0; base = null; gyroOn = true; keep("1"); paintGyro();
+  addEventListener("deviceorientation", onTilt); addEventListener("devicemotion", onShake);
+  setTimeout(() => { if (gyroOn && !heard) { gyroOff(); if (!quiet) { keep(null); tell("Aquí no llega el sensor. Ábrelo en el navegador del móvil."); } } else if (gyroOn && !quiet) tell("Inclina el móvil. Si lo agitas, explota."); }, 1300);
+}
+gy.addEventListener("click", () => { if (gyroOn) { gyroOff(); keep(null); } else gyroStart(); });
+(async () => {
+  if (!window.DeviceOrientationEvent || !(navigator.maxTouchPoints > 0)) return;
+  if (window.claude && claude.use) {
+    perm = await claude.use("permissions").catch(() => null);
+    if (perm) state = await Promise.resolve(perm.state("motion")).catch(() => "");
+    if (state === "unavailable") return;
+  }
+  gy.hidden = false;
+  if (kept() && (!perm || state === "granted")) {
+    if (DeviceOrientationEvent.requestPermission) cv.addEventListener("click", () => gyroStart(true), { once: true }); // el iPhone exige un toque
+    else gyroStart(true);
+  }
+})();
+
+let atlasTex, start = () => {};
+if (!gl) { document.body.classList.add("flat"); refresh(); speak(); setInterval(() => { refresh(); speak(); }, 1000); }
+else {
+  const prog = (v, f) => {
+    const p = gl.createProgram();
+    for (const [t, src] of [[gl.VERTEX_SHADER, v], [gl.FRAGMENT_SHADER, f]]) { const s = gl.createShader(t); gl.shaderSource(s, src); gl.compileShader(s); if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) console.error(gl.getShaderInfoLog(s)); gl.attachShader(p, s); }
+    gl.bindAttribLocation(p, 0, "q"); gl.bindAttribLocation(p, 1, "s"); gl.linkProgram(p);
+    const u = {}; for (let i = 0; i < gl.getProgramParameter(p, gl.ACTIVE_UNIFORMS); i++) { const n = gl.getActiveUniform(p, i).name; u[n] = gl.getUniformLocation(p, n); }
+    return { p, u };
+  };
+  const pix = prog(PIX_V, PIX_F), cube = prog(QUAD, CUBE), blur = prog(QUAD, BLUR), last = prog(QUAD, LAST);
+  const quad = gl.createVertexArray(), dots = gl.createVertexArray(), COUNT = 3400;
+  const fill = (vao, slot, size, data) => { gl.bindVertexArray(vao); gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer()); gl.bufferData(gl.ARRAY_BUFFER, data, gl.STATIC_DRAW); gl.enableVertexAttribArray(slot); gl.vertexAttribPointer(slot, size, gl.FLOAT, false, 0, 0); };
+  fill(quad, 0, 2, new Float32Array([-1, -1, 3, -1, -1, 3]));
+  fill(dots, 1, 4, Float32Array.from({ length: COUNT * 4 }, () => Math.random()));
+  const half = !!gl.getExtension("EXT_color_buffer_float") || !!gl.getExtension("EXT_color_buffer_half_float");
+  const tex = () => { const t = gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D, t); for (const [k, v] of [[gl.TEXTURE_MIN_FILTER, gl.LINEAR], [gl.TEXTURE_MAG_FILTER, gl.LINEAR], [gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE], [gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE]]) gl.texParameteri(gl.TEXTURE_2D, k, v); return t; };
+  atlasTex = tex();
+  const target = div => ({ div, t: tex(), f: gl.createFramebuffer(), w: 0, h: 0 });
+  const bg = target(1.5), f1 = target(4), f2 = target(4), scene = target(1), g1 = target(4), g2 = target(4), w1 = target(10), w2 = target(10), all = [bg, f1, f2, scene, g1, g2, w1, w2];
+  let W = 0, Hh = 0, scale = Math.min(2, devicePixelRatio || 1), slow = 0, seen = 0;
+  const size = () => {
+    const w = Math.max(2, Math.round(innerWidth * scale)), h = Math.max(2, Math.round(innerHeight * scale));
+    if (w === W && h === Hh) return;
+    W = cv.width = w; Hh = cv.height = h;
+    for (const b of all) { b.w = Math.max(2, Math.round(w / b.div)); b.h = Math.max(2, Math.round(h / b.div)); gl.bindTexture(gl.TEXTURE_2D, b.t); gl.texImage2D(gl.TEXTURE_2D, 0, half ? gl.RGBA16F : gl.RGBA8, b.w, b.h, 0, gl.RGBA, half ? gl.HALF_FLOAT : gl.UNSIGNED_BYTE, null); gl.bindFramebuffer(gl.FRAMEBUFFER, b.f); gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, b.t, 0); }
+  };
+  const into = b => { gl.bindFramebuffer(gl.FRAMEBUFFER, b ? b.f : null); gl.viewport(0, 0, b ? b.w : W, b ? b.h : Hh); };
+  const use = (g, set, ...tx) => { gl.useProgram(g.p); tx.forEach(([n, t], i) => { gl.activeTexture(gl.TEXTURE0 + i); gl.bindTexture(gl.TEXTURE_2D, t); gl.uniform1i(g.u[n], i); }); for (const k in set) { const v = set[k], l = g.u[k]; if (l == null) continue; if (!Array.isArray(v)) gl.uniform1f(l, v); else if (v.length === 2) gl.uniform2fv(l, v); else if (v.length === 3) gl.uniform3fv(l, v); else gl.uniformMatrix3fv(l, false, v); } };
+  const tri = () => { gl.bindVertexArray(quad); gl.drawArrays(gl.TRIANGLES, 0, 3); };
+  const gauss = (from, a, b, cut) => { into(a); use(blur, { d: [1 / a.w, 0], cut }, ["A", from.t]); tri(); into(b); use(blur, { d: [0, 1 / b.h], cut: 0 }, ["A", a.t]); tri(); };
+
+  const step = dt => {
+    clock += dt * (calm ? 0.35 : 1); idle += dt;
+    // vida: flota, respira, y cambia de cara solo si nadie lo toca
+    if (!calm && !drag && idle > 9) go(goal > 3 ? 0 : (goal + 1) % 4, true);
+    if (!drag) {
+      const k = calm ? 0 : 1, sway = qmul(qaxis(0, 1, 0, -0.3 + k * 0.17 * Math.sin(clock * 0.43)), qaxis(1, 0, 0, 0.17 + k * 0.08 * Math.sin(clock * 0.57 + 1)));
+      let to = qmul(qmul(sway, qaxis(0, 0, 1, k * 0.035 * Math.sin(clock * 0.37))), HOME[goal]), tl = Math.hypot(tilt[0], tilt[1]);
+      if (tl > 1e-4) to = qmul(qaxis(-tilt[0], -tilt[1], 0, tl * 1.35), to);
+      let e = qmul(to, [-q[0], -q[1], -q[2], q[3]]); if (e[3] < 0) e = e.map(v => -v);
+      const s = Math.hypot(e[0], e[1], e[2]), ang = 2 * Math.atan2(s, e[3]), ax = s > 1e-6 ? [e[0] / s, e[1] / s, e[2] / s] : [0, 0, 0];
+      vel = vel.map((v, i) => v + (ax[i] * ang * 17 - v * 6.2) * dt);
+      const sp = Math.hypot(...vel); if (sp > 1e-5) q = qnorm(qmul(qaxis(...vel, sp * dt), q));
+      stir = Math.max(stir, Math.min(0.22, sp * 0.03));
+    }
+    tilt = tilt.map((v, i) => v + (want[i] - v) * Math.min(1, dt * 9));
+    spin += vel[1] * dt * 0.35;
+    stir += -stir * Math.min(1, dt * 2.3); pulse = Math.max(0, pulse - dt * 0.75);
+    lamp = lamp.map((v, i) => v + (LAMPS[goal][i] - v) * Math.min(1, dt * 2.5));
+  };
+  const paint = () => {
+    size();
+    const m = Math.min(W, Hh * 0.92), asp = [m / W, m / Hh], R = qmat(q), burst = pulse * pulse * (1 - pulse) * 4, T = clock + 20;
+    const pts = (side, b) => { gl.enable(gl.BLEND); gl.blendFunc(gl.ONE, gl.ONE); use(pix, { pour: [tilt[1], -tilt[0]], T, side, burst, spin, asp, R, lamp, px: m / b.div * 1.28 }); gl.bindVertexArray(dots); gl.drawArrays(gl.POINTS, 0, COUNT); gl.disable(gl.BLEND); };
+    into(bg); gl.clearColor(0, 0, 0, 1); gl.clear(gl.COLOR_BUFFER_BIT); pts(-1, bg);
+    gauss(bg, f1, f2, 0); gauss(f2, w1, w2, 0);
+    into(scene); use(cube, { R, asp, T, stir: Math.max(0, stir - 0.02), pulse, lamp }, ["A", bg.t], ["B", w2.t], ["X", atlasTex]); tri();
+    pts(1, scene);
+    gauss(scene, g1, g2, 0.55); gauss(g2, w1, w2, 0);
+    into(null); use(last, { T, kick: Math.max(burst, Math.min(0.5, Math.hypot(...vel) * 0.06)), res: [W, Hh] }, ["A", scene.t], ["B1", g2.t], ["B2", w2.t]); tri();
+  };
+  let lastT = 0;
+  const loop = t => {
+    const dt = Math.min(0.05, (t - lastT) / 1000 || 0.016);
+    // si el móvil sufre, baja la resolución y no los fotogramas
+    if (lastT && t - lastT < 200) { slow += (t - lastT - slow) * 0.04; if (++seen > 90 && slow > 24 && scale > 0.9) { scale *= 0.82; seen = 0; } }
+    lastT = t; step(dt); paint(); requestAnimationFrame(loop);
+  };
+  refresh(true);
+  start = () => requestAnimationFrame(loop);
+  cv.addEventListener("webglcontextlost", e => { e.preventDefault(); setTimeout(() => location.reload(), 300); });
+  if (window.__test) window.__cube = { step, paint, go, shake, look: () => gl.getError() }; else start();
+  setInterval(refresh, 1000);
+}
+
+// ---------- TIEMPO REAL: solo fuera de Claude, en la PWA ----------
+if (window.PWA) {
+  const load = async () => {
+    try {
+      const r = await fetch(`https://api.open-meteo.com/v1/forecast?latitude=${LAT}&longitude=${LON}&current=temperature_2m&daily=temperature_2m_max,temperature_2m_min,precipitation_probability_max&forecast_days=1&timezone=Europe%2FMadrid`);
+      if (!r.ok) return;
+      const j = await r.json();
+      sky = { t: Math.round(j.current.temperature_2m), hi: Math.round(j.daily.temperature_2m_max[0]), lo: Math.round(j.daily.temperature_2m_min[0]), rain: j.daily.precipitation_probability_max[0] ?? 0 };
+      refresh();
+    } catch {}
+  };
+  load(); setInterval(load, 9e5);
+}
+}
+</script>
+</body>
+</html>
